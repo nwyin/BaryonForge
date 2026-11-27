@@ -80,3 +80,36 @@ def test_gpu_healpix_baryonify_and_paint_match_cpu():
         cpu_p = bfg.PaintProfilesShell(cat, shell0, epsilon_max=8, model=gas_tab, include_pixel_size=inc, verbose=False, device="cpu").process()
         gpu_p = bfg.PaintProfilesShell(cat, shell0, epsilon_max=8, model=gas_tab, include_pixel_size=inc, verbose=False, device="gpu").process()
         np.testing.assert_allclose(gpu_p, cpu_p, rtol=1e-11, atol=1e-11)
+
+
+def test_gpu_grid_matches_cpu():
+    cosmo = _cosmology()
+    cosmo_dict = bfg.utils.build_cosmodict(cosmo)
+    params = _schneider19_params()
+
+    DMO = bfg.Profiles.Schneider19.DarkMatterOnly(**params)
+    DMB = bfg.Profiles.Schneider19.DarkMatterBaryon(**params)
+    bary2d = bfg.Profiles.Baryonification2D(DMO, DMB, cosmo, epsilon_max=10)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        bary2d.setup_interpolator(
+            z_min=0.1, z_max=0.6, N_samples_z=4,
+            M_min=1e12, M_max=1e16, N_samples_Mass=8,
+            R_min=1e-3, R_max=50, N_samples_R=64,
+            verbose=False,
+        )
+
+    rng = np.random.default_rng(17)
+    L, Ngrid, N_h = 100.0, 128, 80
+    gmap = bfg.GriddedMap(
+        map=rng.poisson(10, (Ngrid, Ngrid)).astype(np.float64),
+        redshift=0.3, bins=np.linspace(0, L, Ngrid), cosmo=cosmo_dict.copy(),
+    )
+    hcat = bfg.HaloNDCatalog(
+        x=rng.uniform(0, L, N_h), y=rng.uniform(0, L, N_h),
+        M=10.0 ** rng.uniform(13.0, 15.0, N_h), redshift=0.3, cosmo=cosmo_dict.copy(),
+    )
+    cpu_g = bfg.BaryonifyGrid(hcat, gmap, epsilon_max=8, model=bary2d, verbose=False, device="cpu").process()
+    gpu_g = bfg.BaryonifyGrid(hcat, gmap, epsilon_max=8, model=bary2d, verbose=False, device="gpu").process()
+    assert np.isclose(gpu_g.sum(), gmap.map.sum(), rtol=1e-12)
+    np.testing.assert_allclose(gpu_g, cpu_g, rtol=1e-11, atol=1e-11)

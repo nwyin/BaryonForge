@@ -377,7 +377,9 @@ class DefaultRunnerGrid(object):
     """
     
     def __init__(self, HaloNDCatalog, GriddedMap, epsilon_max, model, use_ellipticity = False,
-                 mass_def = None, include_pixel_size = True, verbose = True, n_jobs = 1):
+                 mass_def = None, include_pixel_size = True, verbose = True, n_jobs = 1, device = 'cpu'):
+
+        from ._gpu import validate_device
 
         self.HaloNDCatalog = HaloNDCatalog
         self.GriddedMap    = GriddedMap
@@ -389,6 +391,7 @@ class DefaultRunnerGrid(object):
         self.mass_def    = _default_mass_def(model) if mass_def is None else mass_def
         self.verbose     = verbose
         self.n_jobs      = n_jobs
+        self.device      = validate_device(device)
         
         self.use_ellipticity    = use_ellipticity
         self.include_pixel_size = include_pixel_size
@@ -753,6 +756,17 @@ class BaryonifyGrid(DefaultRunnerGrid):
         res   = self.GriddedMap.res
         R_q   = self.epsilon_max * H['R'] / H['a'] #Comoving cutout radius
         width = 2 * R_q #At most the full box width (radius L/2), see _cutout_size
+
+        if (self.device != 'cpu') and self.GriddedMap.is2D and (not self.use_ellipticity) and (orig_map.shape[0] >= 6):
+            from ..utils.misc import _batch_method
+            if _batch_method(self.model, '_displacement_curves', 'displacement', '_readout') is not None:
+                from ._gpu.grid import grid_baryonify_2d_gpu
+                curves = self.model._displacement_curves(H['M'], H['a'], n_threads = self._n_threads(), **H['other'])
+                if curves is not None:
+                    nsize = np.array([self._cutout_size(w) for w in width], dtype = np.int64)
+                    new_map = grid_baryonify_2d_gpu(orig_map, H, nsize, res, curves)
+                    assert np.isclose(np.sum(new_map), np.sum(orig_map)), "ERROR in pixel regridding, sum(new_map) [%0.14e] != sum(oldmap) [%0.14e]" % (np.sum(new_map), np.sum(orig_map))
+                    return new_map
 
         #In regrid_pixels_2D (3D), column 0 of pix_offsets shifts axis 1 of the map and column 1 shifts
         #axis 0 (and column 2 shifts axis 2). So column 0 takes the y unit vector and column 1 the x one.
