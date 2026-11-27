@@ -268,7 +268,9 @@ class DefaultRunner(object):
     """
     
     def __init__(self, HaloLightConeCatalog, LightconeShell, epsilon_max, model, use_ellipticity = False,
-                 mass_def = None, include_pixel_size = False, verbose = True, n_jobs = 1):
+                 mass_def = None, include_pixel_size = False, verbose = True, n_jobs = 1, device = 'cpu'):
+
+        from ._gpu import validate_device
 
         self.HaloLightConeCatalog = HaloLightConeCatalog
         self.LightconeShell       = LightconeShell
@@ -280,6 +282,7 @@ class DefaultRunner(object):
         self.mass_def    = _default_mass_def(model) if mass_def is None else mass_def
         self.verbose     = verbose
         self.n_jobs      = n_jobs
+        self.device      = validate_device(device)
 
         self.use_ellipticity    = use_ellipticity
         self.include_pixel_size = include_pixel_size
@@ -517,6 +520,18 @@ class BaryonifyShell(DefaultRunner):
         keys = _check_p_keys(self.model) #Names of extra (tabulated) model parameters
         H    = self._halo_table(cosmo, D_a, keys)
 
+        if self.device != 'cpu':
+            from ..utils.misc import _batch_method
+            if _batch_method(self.model, '_displacement_curves', 'displacement', '_readout') is not None:
+                from ._gpu.healpix import healpix_baryonify_gpu
+                curves = self.model._displacement_curves(H['M'], H['a'], n_threads = n_threads, **H['other'])
+                if curves is not None:
+                    new_map = healpix_baryonify_gpu(orig_map, NSIDE, H, curves)
+                    new_sum = _sum(new_map, n_threads)
+                    old_sum = _sum(orig_map, n_threads)
+                    assert np.isclose(new_sum, old_sum), "ERROR in pixel regridding, sum(new_map) [%0.14e] != sum(oldmap) [%0.14e]" % (new_sum, old_sum)
+                    return new_map
+
         def chunk_offsets(halos):
 
             #If there are less than 4 pixels in a cutout, use the 4 nearest pixels
@@ -630,6 +645,13 @@ class PaintProfilesShell(DefaultRunner):
         
         keys = _check_p_keys(self.model) #Names of extra (tabulated) model parameters
         H    = self._halo_table(cosmo, D_a, keys)
+
+        if self.device != 'cpu':
+            from ._gpu import extract_profile_curves
+            from ._gpu.healpix import healpix_paint_gpu
+            curves = extract_profile_curves(self.model, 'projected', H['M'], H['a'], H['other'], n_threads = self._n_threads())
+            if curves is not None:
+                return healpix_paint_gpu(orig_map.size, NSIDE, H, curves, self.include_pixel_size, pixarea)
 
         def chunk_paint(halos):
 
