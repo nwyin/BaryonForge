@@ -398,7 +398,9 @@ class DefaultRunnerSnapshot(object):
     """
 
     def __init__(self, HaloNDCatalog, ParticleSnapshot, epsilon_max, model,
-                 mass_def = None, verbose = True, KDTree_kwargs = {}, n_jobs = 1):
+                 mass_def = None, verbose = True, KDTree_kwargs = {}, n_jobs = 1, device = 'cpu'):
+
+        from ._gpu import validate_device
 
         self.HaloNDCatalog    = HaloNDCatalog
         self.ParticleSnapshot = ParticleSnapshot
@@ -409,10 +411,12 @@ class DefaultRunnerSnapshot(object):
         self.mass_def = _default_mass_def(model) if mass_def is None else mass_def
         self.verbose  = verbose
         self.n_jobs   = n_jobs
+        self.device   = validate_device(device)
 
         self.KDTree_kwargs = KDTree_kwargs
         self._tree  = None
         self._index = None
+        self._gpu_index = {}
 
 
     @property
@@ -595,8 +599,14 @@ class BaryonifySnapshot(DefaultRunnerSnapshot):
             if _batch_method(self.model, '_displacement_curves', 'displacement', '_readout') is not None:
                 curves = self.model._displacement_curves(M, np.full(M.shape, a), r = R_q, n_threads = self._n_threads(), **other)
 
-            if curves is not None: self._offsets_tabulated(index, offsets, pos, R_q, curves, L)
-            else:                  self._offsets_per_halo(index, offsets, pos, R_q, M, a, other, L)
+            if curves is not None:
+                if self.device != 'cpu':
+                    from ._gpu.snapshot import snapshot_baryonify_gpu
+                    offsets = snapshot_baryonify_gpu(index, pos, R_q, curves, L, gpu_cache = self._gpu_index)
+                else:
+                    self._offsets_tabulated(index, offsets, pos, R_q, curves, L)
+            else:
+                self._offsets_per_halo(index, offsets, pos, R_q, M, a, other, L)
 
         #Apply the offsets, and wrap into [0, L), so x == L maps to 0 (as periodic KDTrees expect).
         #Same as new_cat = cat.copy(); new_cat[ax] = np.mod(new_cat[ax] + offsets, L), but in parallel.
